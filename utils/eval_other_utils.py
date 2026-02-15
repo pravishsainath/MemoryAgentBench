@@ -174,7 +174,7 @@ def parse_output(output_text, answer_prefix="Answer:"):
 # TEXT CHUNKING UTILITIES
 # ============================================================================
 
-def chunk_text_into_sentences(text, model_name="gpt-4o-mini", chunk_size=4096):
+def chunk_text_into_sentences(text, model_name="cl100k_base", chunk_size=4096):
     """
     Split text into chunks of specified token size, preserving sentence boundaries.
     
@@ -191,10 +191,10 @@ def chunk_text_into_sentences(text, model_name="gpt-4o-mini", chunk_size=4096):
     
     # Initialize tokenizer with fallback
     try:
-        encoding = tiktoken.encoding_for_model(model_name)
+        encoding = tiktoken.get_encoding(model_name)
     except KeyError:
-        # Use fallback model if specified model is not recognized
-        encoding = tiktoken.encoding_for_model("gpt-4o-mini")
+        # Use fallback encoding that does not require network fetch
+        encoding = tiktoken.get_encoding("cl100k_base")
 
     # Split text into sentences
     sentences = nltk.sent_tokenize(text)

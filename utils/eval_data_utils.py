@@ -1,4 +1,4 @@
-from datasets import load_dataset
+from datasets import Dataset as HFDataset, load_dataset
 from utils.eval_other_utils import calculate_metrics, parse_output
 import json
 import os
@@ -55,6 +55,21 @@ def load_data_huggingface(dataset_name, sub_dataset_source, max_test_samples=Non
     return {"data": processed_dataset}
 
 
+
+
+
+def load_data_local_parquet(dataset_name, sub_dataset_source, max_test_samples=None, seed=42):
+    local_dir = os.environ.get("MEMORYAGENTBENCH_LOCAL_DATASET_DIR")
+    if not local_dir:
+        raise ValueError("MEMORYAGENTBENCH_LOCAL_DATASET_DIR is not set")
+    parquet_file = os.path.join(local_dir, f"{dataset_name}.parquet")
+    if not os.path.exists(parquet_file):
+        raise FileNotFoundError(f"Missing parquet file: {parquet_file}")
+    raw_data = load_dataset("parquet", data_files=parquet_file, split="train")
+    filtered = raw_data.filter(lambda s: s.get("metadata", {}).get("source", "") == sub_dataset_source)
+    if max_test_samples is not None and len(filtered) > max_test_samples:
+        filtered = filtered.select(range(max_test_samples))
+    return {"data": _process_qa_list_fields(filtered)}
 
 def _load_and_filter_dataset(dataset_name, split_name, source_filter, max_samples, seed):
     """Load dataset from HuggingFace and apply filtering and sampling."""
@@ -320,6 +335,8 @@ def load_eval_data(dataset_config):
     
     # Check if it's a HuggingFace dataset
     if main_dataset_name in supported_hf_datasets:
+        if os.environ.get("MEMORYAGENTBENCH_LOCAL_DATASET_DIR"):
+            return load_data_local_parquet(main_dataset_name, sub_dataset_name, max_test_samples, random_seed)
         return load_data_huggingface(main_dataset_name, sub_dataset_name, max_test_samples, random_seed)
     
     # Otherwise, try to load from local files

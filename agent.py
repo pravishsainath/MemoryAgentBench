@@ -37,7 +37,7 @@ class AgentWrapper:
         # Basic agent configuration
         self.agent_name = agent_config['agent_name']
         self.sub_dataset = dataset_config['sub_dataset']
-        self.context_max_length = dataset_config['context_max_length']
+        self.context_max_length = min(dataset_config['context_max_length'], 120000)
         self.dataset = dataset_config['dataset']
         
         # Output and storage configuration
@@ -46,7 +46,7 @@ class AgentWrapper:
         
         # Context and token limits
         self.input_length_limit = (agent_config['input_length_limit'] - 
-                                 agent_config['buffer_length'] - 
+                                 50000 - 
                                  dataset_config['generation_max_length'])
         
         # Model configuration
@@ -55,8 +55,8 @@ class AgentWrapper:
         self.temperature = agent_config.get('temperature', 0.0)
         
         # Initialize tokenizer (default to gpt-4o-mini for non-gpt models)
-        model_for_tokenizer = self.model if "gpt-4o" in self.model else "gpt-4o-mini"
-        self.tokenizer = tiktoken.encoding_for_model(model_for_tokenizer)
+        model_for_tokenizer = "cl100k_base"
+        self.tokenizer = tiktoken.get_encoding(model_for_tokenizer)
         
         # Initialize agent based on type
         self._initialize_agent_by_type(agent_config, dataset_config)
@@ -105,6 +105,9 @@ class AgentWrapper:
                 )
         except Exception:
             pass
+        base_url = os.environ.get("OPENAI_BASE_URL") or os.environ.get("OPENAI_API_BASE")
+        if base_url:
+            return OpenAI(base_url=base_url)
         return OpenAI()
 
     def _create_standard_response(self, output, input_tokens, output_tokens, memory_time, query_time):
@@ -121,9 +124,12 @@ class AgentWrapper:
         """Initialize long context agent with appropriate client."""
         self.context = ''
         
-        if "gpt" in self.model or "o4" in self.model:
-            self.client = self._create_oai_client()
-        elif "claude" in self.model:
+        if "claude" in self.model:
+            import anthropic
+            self.client = anthropic.Anthropic(
+                api_key=os.environ.get('Anthropic_API_KEY'),
+            )
+        elif "gemini" in self.model:
             import anthropic
             self.client = anthropic.Anthropic(
                 api_key=os.environ.get('Anthropic_API_KEY'),
@@ -132,7 +138,7 @@ class AgentWrapper:
             from google import genai
             self.client = genai.Client(api_key=os.environ.get('Google_API_KEY'))
         else:
-            raise NotImplementedError(f"Model not supported for long context agent: {self.model}")
+            self.client = self._create_oai_client()
 
     def _initialize_letta_agent(self, agent_config, dataset_config):
         """Initialize Letta agent with proper configuration."""
@@ -312,32 +318,24 @@ class AgentWrapper:
         # Query the model
         start_time = time.time()
         
-        if "gpt" in self.model: 
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=formatted_message,
-                temperature=self.temperature,
-                max_tokens=self.max_tokens
-            )
-            return self._format_openai_response(response, start_time)
-            
-        elif "o4" in self.model:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=formatted_message,
-            )
-            return self._format_openai_response(response, start_time)
-            
-        elif "claude" in self.model:
+        if "claude" in self.model:
             return self._query_claude(full_message, system_message, start_time)
             
         elif "gemini" in self.model:
             return self._query_gemini(formatted_message, start_time)
-            
-        else:
-            raise NotImplementedError(f"Model not supported: {self.model}")
+
+        response = self._openai_chat_with_fallbacks(formatted_message)
+        return self._format_openai_response(response, start_time)
 
     def _truncate_context_if_needed(self, tokenizer):
+        # Hard model limit safety clip
+        if len(tokenizer.encode(self.context, disallowed_special=())) > 120000:
+            encoded = tokenizer.encode(self.context, disallowed_special=())
+            self.context = tokenizer.decode(encoded[-120000:])
+        # Hard safety clip for TPM limits
+        if len(tokenizer.encode(self.context, disallowed_special=())) > 180000:
+            encoded = tokenizer.encode(self.context, disallowed_special=())
+            self.context = tokenizer.decode(encoded[-180000:])
         """Truncate context if it exceeds limits."""
         # Truncate context if it exceeds the context_max_length
         if len(tokenizer.encode(self.context, disallowed_special=())) > self.context_max_length:
@@ -348,6 +346,18 @@ class AgentWrapper:
         if len(tokenizer.encode(self.context, disallowed_special=())) > self.input_length_limit:
             encoded = tokenizer.encode(self.context, disallowed_special=())
             self.context = tokenizer.decode(encoded[-self.input_length_limit:])
+
+    def _openai_chat_with_fallbacks(self, messages):
+        params = {"model": self.model, "messages": messages, "temperature": self.temperature, "max_tokens": self.max_tokens}
+        try:
+            return self.client.chat.completions.create(**params)
+        except Exception:
+            params.pop("temperature", None)
+            try:
+                return self.client.chat.completions.create(**params)
+            except Exception:
+                params.pop("max_tokens", None)
+                return self.client.chat.completions.create(**params)
 
     def _format_openai_response(self, response, start_time):
         """Format OpenAI API response into standard output format."""
